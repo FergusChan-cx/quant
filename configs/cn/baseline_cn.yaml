@@ -1,0 +1,107 @@
+# A-share baseline (Step 1 Phase B). Segments / costs / label are frozen by docs/stp1.md.
+market: cn
+project_root: /mnt/storage/chenxi/quant/project
+
+qlib:
+  provider_uri: /mnt/storage/chenxi/quant/baseline_review_20261129/data/cn/qlib_bin
+  region: cn
+  kernels: 32
+
+universe:
+  market: csi300
+  pit: true          # instruments/csi300.txt carries per-line [start, end] -> point in time
+
+label:
+  name: LABEL0
+  expr: "Ref($close, -2) / Ref($close, -1) - 1"
+
+# 预处理口径开关 (2026-11 决定)：
+#   default  = Alpha158 真默认: 不传 processors -> infer_processors=[] (不拟合任何特征统计量),
+#              learn_processors=[DropnaLabel, CSZScoreNorm(label)]。主口径：与 spec §3 字面一致，
+#              也与 §4.1 官方复现的口径锚点一致 (官方 yaml 同样不传 processors)。
+#   robustz  = 敏感性对照臂: 显式 RobustZScoreNorm(feature, clip_outlier)+Fillna+DropnaLabel
+#              +CSZScoreNorm(label)，标准化统计量只用 train 段拟合 (2010-01-01~2018-12-31)。
+preprocess: default
+
+features:
+  class: Alpha158
+  module_path: qlib.contrib.data.handler
+  # NOTE: pyqlib 0.9.7 Alpha158 declares `infer_processors=[]`, i.e. no feature
+  # normalisation at all. docs/stp1.md requires the classic Alpha158 default set
+  # (RobustZScoreNorm + Fillna) with train-only statistics, so the list is written
+  # out explicitly here; cn_dataset.audit_fit_window() asserts the fit window and
+  # proves numerically that the statistics come from the train rows only.
+  infer_processors:
+    - class: RobustZScoreNorm
+      kwargs: {fields_group: feature, clip_outlier: true}
+    - class: Fillna
+      kwargs: {fields_group: feature}
+  learn_processors:
+    - class: DropnaLabel
+    - class: CSZScoreNorm
+      kwargs: {fields_group: label}
+  fit_start_time: "2010-01-01"
+  fit_end_time: "2018-12-31"
+
+segments:
+  train: ["2010-01-01", "2018-12-31"]
+  valid: ["2019-01-01", "2020-12-31"]
+  test:  ["2021-01-01", "2026-10-30"]   # 2026-10-30 = last day of calendars/day.txt
+
+model:
+  class: LGBModel
+  module_path: qlib.contrib.model.gbdt
+  kwargs:
+    loss: mse
+    colsample_bytree: 0.8879
+    learning_rate: 0.2
+    subsample: 0.8789
+    lambda_l1: 205.6999
+    lambda_l2: 580.9768
+    max_depth: 8
+    num_leaves: 210
+    num_threads: 20
+    num_boost_round: 1000
+    early_stopping_rounds: 50    # early stopping watches the VALID segment only
+    verbose_eval: 100
+
+seeds: [0, 1, 2, 3, 4]
+
+backtest:
+  strategy: TopkDropoutStrategy
+  topk: 50
+  n_drop: 5
+  account: 100000000
+  benchmark: SH000300        # CSI300 index, present in features/sh000300
+  deal_price: close
+
+# Trading cost, single side. 1x = spec default, 2x = cost-sensitivity tier.
+costs:
+  limit_threshold: 0.095     # 9.5%: can not buy on limit-up, can not sell on limit-down
+  tiers:
+    1x:
+      open_cost: 0.0005      # buy 0.05%
+      close_cost: 0.0015     # sell 0.15% (incl. stamp duty)
+      min_cost: 5            # CNY, per order
+    2x:
+      open_cost: 0.0010
+      close_cost: 0.0030
+      min_cost: 10
+
+evaluation:
+  n_groups: 10               # decile long-short
+  bootstrap:
+    block: 21
+    n_resamples: 1000
+    seed: 20260101
+
+# Short-window smoke stage: proves the whole chain end-to-end in minutes.
+smoke:
+  seeds: [0]
+  cost_tiers: ["1x"]
+  segments:
+    train: ["2010-01-01", "2014-12-31"]
+    valid: ["2015-01-01", "2016-12-31"]
+    test:  ["2017-01-01", "2018-12-31"]
+  fit_start_time: "2010-01-01"
+  fit_end_time: "2014-12-31"

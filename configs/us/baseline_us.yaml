@@ -1,0 +1,111 @@
+# US (S&P 500) baseline — Step 1 Phase E. Same recipe as configs/cn/baseline_cn.yaml;
+# only market-specific items differ (flagged [US]).
+market: us
+project_root: /mnt/storage/chenxi/quant/project
+
+qlib:
+  provider_uri: /mnt/storage/chenxi/quant/baseline_review_20261129/data/us/qlib_bin_benchfix
+  region: us          # [US] REG_US
+  kernels: 32
+
+universe:
+  market: sp500       # [US] data/us/qlib_bin/instruments/sp500.txt = 503 current constituents
+                      #      (^GSPC/^NDX/^DJI excluded: they are benchmarks, not instruments)
+  sensitivity_market: sp500c50   # [US] E4 arm: same list minus the 39 names with <50% coverage
+  pit: false          # [US] current constituents only -> survivorship bias, see data_report_us.md §6
+
+label:
+  name: LABEL0
+  expr: "Ref($close, -2) / Ref($close, -1) - 1"
+
+# Preprocessing arm (identical semantics to the A-share baseline):
+#   default  = Alpha158 own defaults: infer_processors=[] (nothing fitted on features),
+#              learn_processors=[DropnaLabel, CSZScoreNorm(label)]. MAIN ARM.
+#   robustz  = sensitivity arm: RobustZScoreNorm(feature)+Fillna on train-only statistics.
+preprocess: default
+
+features:
+  # [US] UsAlpha158 subclasses qlib.contrib.data.handler.Alpha158 and changes exactly one
+  # thing: Yahoo OHLCV carries no $vwap, so the single VWAP0 column uses the standard
+  # typical-price estimate ($high+$low+$close)/3 instead. 158 features, same names as CN.
+  class: UsAlpha158
+  module_path: us_handler
+  infer_processors:
+    - class: RobustZScoreNorm
+      kwargs: {fields_group: feature, clip_outlier: true}
+    - class: Fillna
+      kwargs: {fields_group: feature}
+  learn_processors:
+    - class: DropnaLabel
+    - class: CSZScoreNorm
+      kwargs: {fields_group: label}
+  fit_start_time: "2010-01-01"
+  fit_end_time: "2018-12-31"
+
+# spec §4.2 segments (verbatim, same as A-share)
+segments:
+  train: ["2010-01-01", "2018-12-31"]
+  valid: ["2019-01-01", "2020-12-31"]
+  test:  ["2021-01-01", "2026-10-30"]   # 2026-10-30 = last day of calendars/day.txt
+
+model:
+  class: LGBModel
+  module_path: qlib.contrib.model.gbdt
+  kwargs:                 # identical to configs/cn/baseline_cn.yaml — no re-tuning
+    loss: mse
+    colsample_bytree: 0.8879
+    learning_rate: 0.2
+    subsample: 0.8789
+    lambda_l1: 205.6999
+    lambda_l2: 580.9768
+    max_depth: 8
+    num_leaves: 210
+    num_threads: 20
+    num_boost_round: 1000
+    early_stopping_rounds: 50    # early stopping watches the VALID segment only
+    verbose_eval: 100
+
+seeds: [0, 1, 2, 3, 4]
+
+backtest:
+  strategy: TopkDropoutStrategy
+  topk: 50
+  n_drop: 5
+  account: 100000000
+  benchmark: "^gspc"    # [US] S&P 500 index, features/^gspc (lowercase = qlib bin dir)
+  deal_price: close
+
+costs:
+  # [US] limit_threshold: null -> qlib exchange limit_type = LT_NONE, i.e. NO price-limit
+  # gating at all. The US has no daily price-limit mechanism, so the A-share 9.5%
+  # limit-up/limit-down filter does not apply. (Only suspensions, i.e. NaN close, still
+  # block a trade — that is data availability, not a market rule.)
+  limit_threshold: null
+  tiers:
+    # [US] no stamp duty: both sides pay the same rate. 1x = 5bp/side (spec default),
+    # 2x = 10bp/side (cost sensitivity). No per-order CNY minimum -> min_cost 0.
+    1x:
+      open_cost: 0.0005
+      close_cost: 0.0005
+      min_cost: 0
+    2x:
+      open_cost: 0.0010
+      close_cost: 0.0010
+      min_cost: 0
+
+evaluation:
+  n_groups: 10
+  bootstrap:
+    block: 21
+    n_resamples: 1000
+    seed: 20260101
+
+smoke:
+  seeds: [0]
+  cost_tiers: ["1x"]
+  segments:
+    train: ["2010-01-01", "2014-12-31"]
+    valid: ["2015-01-01", "2016-12-31"]
+    test:  ["2017-01-01", "2018-12-31"]
+  fit_start_time: "2010-01-01"
+  fit_end_time: "2014-12-31"

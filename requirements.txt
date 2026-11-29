@@ -1,0 +1,15 @@
+# Top-level dependencies (pinned). Full transitive set: requirements.lock
+# python: 3.10.22  |  env: /mnt/ssd1/chenxi/miniconda3/envs/qlib
+# install source: pypi tuna mirror (https://pypi.tuna.tsinghua.edu.cn/simple)
+pyqlib==0.9.7
+numpy==2.2.6
+pandas==2.3.3
+scipy==1.15.3
+scikit-learn==1.7.2
+lightgbm==4.7.0
+pyarrow==25.0.1
+matplotlib==3.10.9
+PyYAML==6.0.3
+loguru==0.7.3
+fire==0.7.1
+redis==8.1.0

@@ -1,0 +1,127 @@
+# Crypto (Binance USDT spot) baseline — Step 1 Phase G. Same recipe as
+# configs/cn/baseline_cn.yaml and configs/us/baseline_us.yaml; only market-specific
+# items differ (flagged [CRYPTO]).
+market: crypto
+project_root: /mnt/storage/chenxi/quant/project
+
+qlib:
+  provider_uri: /mnt/storage/chenxi/quant/project/data/crypto/qlib_bin
+  # [CRYPTO] qlib 0.9.7 has no REG_CRYPTO. REG_US is taken because it is the only
+  # non-CN constant whose defaults do not assume an A-share market: trade_unit 1
+  # (CN uses 100 shares/board lot) and no price-limit / T+1 machinery. Every one of
+  # those defaults is overridden explicitly below anyway (limit_threshold: null,
+  # trade_unit: 1, explicit costs), so the region only selects calendar + lookups.
+  region: us
+  kernels: 32
+
+universe:
+  # [CRYPTO] monthly dynamic top-100 by trailing-30d quote_volume. Two arms, one file each
+  # (both produced by src/crypto_segments.py universes, ticker-reuse split applied):
+  #   clean    = stablecoins + leveraged tokens (BLVT) excluded  <- MAIN
+  #   levkept  = stablecoins only                                <- SENSITIVITY (spec literal)
+  arm: clean
+  arms:
+    clean:
+      instruments: crypto_pool_clean
+      file: data/crypto/meta/universe_by_month_clean.csv
+      exclude_leveraged: true
+    levkept:
+      instruments: crypto_pool_levkept
+      file: data/crypto/meta/universe_by_month_levkept.csv
+      exclude_leveraged: false
+  pit: true   # [CRYPTO] genuinely point-in-time: month M is selected from the 30 calendar
+              # days BEFORE M starts, so no member is chosen with hindsight (checked by
+              # recomputation in src/crypto_leakage.py item 3)
+
+label:
+  name: LABEL0
+  expr: "Ref($close, -2) / Ref($close, -1) - 1"
+
+# MAIN arm = the real Alpha158 defaults: infer_processors=[] (nothing fitted on features at
+# all), learn_processors=[DropnaLabel, CSZScoreNorm(label)]. Identical to CN/US.
+preprocess: default
+
+features:
+  # [CRYPTO] stock qlib Alpha158, unchanged (no subclass). The only field US had to
+  # substitute was $vwap; the crypto dump carries a REAL VWAP (quote_volume / volume,
+  # exact from Binance) so VWAP0 is the true one. 158 features, same names as CN/US.
+  class: Alpha158
+  module_path: qlib.contrib.data.handler
+  infer_processors: []
+  learn_processors:
+    - class: DropnaLabel
+    - class: CSZScoreNorm
+      kwargs: {fields_group: label}
+
+# spec §4.2 segments (verbatim; crypto calendar is 365 days/year, last day 2026-11-01)
+segments:
+  train: ["2019-01-01", "2022-12-31"]
+  valid: ["2023-01-01", "2023-12-31"]
+  test:  ["2024-01-01", "2026-11-01"]
+
+model:
+  class: LGBModel
+  module_path: qlib.contrib.model.gbdt
+  kwargs:                 # identical to configs/cn/baseline_cn.yaml — no re-tuning
+    loss: mse
+    colsample_bytree: 0.8879
+    learning_rate: 0.2
+    subsample: 0.8789
+    lambda_l1: 205.6999
+    lambda_l2: 580.9768
+    max_depth: 8
+    num_leaves: 210
+    num_threads: 20
+    num_boost_round: 1000
+    early_stopping_rounds: 50
+    verbose_eval: 200
+
+seeds: [0, 1, 2, 3, 4]
+
+backtest:
+  strategy: TopkDropoutStrategy
+  topk: 10
+  n_drop: 2
+  account: 100000000
+  # [CRYPTO] benchmark = the equal-weight portfolio of the arm's own monthly pool, built in
+  # src/crypto_segments.py bench from realised close-to-close returns of the members of that
+  # month's pool. qlib is given benchmark=None and the excess is computed here, because
+  # qlib can only benchmark against an instrument that exists in features/.
+  benchmarks:
+    clean: EQPOOL_CLEAN
+    levkept: EQPOOL_LEVKEPT
+  benchmark_files:
+    clean: data/crypto/meta/benchmark_eqpool_clean.csv
+    levkept: data/crypto/meta/benchmark_eqpool_levkept.csv
+  deal_price: close
+  trade_unit: 1   # [CRYPTO] 1 coin minimum, not the A-share 100-share board lot
+
+costs:
+  # [CRYPTO] no price limits at all (24/7 spot, no limit-up/limit-down mechanism)
+  limit_threshold: null
+  tiers:
+    # spec §6: taker 0.10% per side at 1x, 0.20% at 2x; no stamp duty, no CNY minimum
+    1x:
+      open_cost: 0.0010
+      close_cost: 0.0010
+      min_cost: 0
+    2x:
+      open_cost: 0.0020
+      close_cost: 0.0020
+      min_cost: 0
+
+evaluation:
+  n_groups: 10
+  bootstrap:
+    block: 21
+    n_resamples: 1000
+    seed: 20260101
+
+# smoke = shortened segments (fast pipeline proof, own dataset cache) with one seed / one tier
+smoke:
+  seeds: [0]
+  cost_tiers: ["1x"]
+  segments:
+    train: ["2019-01-01", "2021-12-31"]
+    valid: ["2022-01-01", "2022-12-31"]
+    test:  ["2023-01-01", "2023-12-31"]
